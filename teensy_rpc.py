@@ -1,10 +1,10 @@
 # bare-bones rpc client implementation for teensy4vfi
 
-import sys, struct
+import sys, struct, time
 import serial
 from enum import Enum
 
-DEFAULT_PORT = 'COM7'                   # teensy
+DEFAULT_PORT = 'COM4'                   # teensy
 DEFAULT_BAUD = 115200                   # default teensy debug uart baud
 RPC_TIMEOOUT = 1                        # rpc command timeout
 MAX_WAIT_RPC = 0                        # max wait timeout count for rpc commands, set to 0 for infinite
@@ -17,9 +17,11 @@ DEFAULT_ARG_DICT = {                    # our glitch_add vars with default prese
     "offset" : [1, "how many ~cycles from trigger to glitch"],
     "offset_mult" : [1, "how many times to repeat the offset loop"],
     "width" : [1, "how many ~cycles the glitch is held"],
-    "trigger" : [23, "trigger pad or uartn"],
+    "trigger" : [DEFAULT_LL_TRIGGER_PAD, "trigger pad or uartn"],
+    "trigger_combo" : [0, "consecutive pads to be used as triggers (bitfield:13)"],
     "trigger_state" : [1, "trigger logic state or uart byte"],
-    "driver" : [22, "(mosfet) glitch driver pad"],
+    "driver" : [DEFAULT_DRIVER_PAD, "(mosfet) glitch driver pad"],
+    "driver_combo" : [0, "consecutive pads to be used as drivers (bitfield:13)"],
     "queue" : [0, "should this glitch be added to the chain?"],
     "no_trigger" : [0, "skip the glitch trigger"],
     "no_driver" : [0, "skip the glitch driver"],
@@ -86,8 +88,8 @@ class CFG_GLITCH_DFL(Enum):
 
 RPC_MAGIC = b'@'                        # byte indicating we are talking to teensy
 RPC_WATERMARK = b'!PC_'                 # prefix indicating teensy is replying to us
-RPC_SENDMORE = b'G1\r\n'                # teensy wants more data
-RPC_READYNEXT = b'G0\r\n'               # teensy is ready for the next command
+RPC_SENDMORE = RPC_WATERMARK + b'G1'    # teensy wants more data
+RPC_READYNEXT = RPC_WATERMARK + b'G0'   # teensy is ready for the next command
 RPC_COMMANDS = {                        # supported RPC commands & short descriptions
     "ping" : [0x0, "get rpc server firmware build timestamp", ""],
     "read32" : [0x1, "read 32bits from a memory address", "[address]"],
@@ -121,63 +123,91 @@ LOGIC_COMMANDS = { # cmd : [func, desc, opt_args]
     "mode" : [3, "set pad mode", "[in|out]"],
     "read" : [4, "read pad state", "None"],
     "tight" : [5, "use tight-coupled gpio controller for pad", "[0|1]"],
+    "info" : [6, "get pad info", "None"]
 }
 
-uart = serial.Serial(DEFAULT_PORT, baudrate=DEFAULT_BAUD, timeout=RPC_TIMEOOUT)
+def teensy_join(uart_port=DEFAULT_PORT, uart_baud=DEFAULT_BAUD, uart_timeout=RPC_TIMEOOUT, prep=None, fprep=False, only_ll=False, maxl=0, token=None):
+    larr = []
+    lc = 0
+    if uart_timeout == 0:
+        uart_timeout = None # infini
+    tu = serial.Serial(uart_port, uart_baud, timeout=uart_timeout)
+    if fprep == True:
+        tu.flush() # req?
+        tu.reset_input_buffer()
+        tu.reset_output_buffer()
+    if prep is not None:
+        try:
+            pstr = prep.decode('ascii')
+        except:
+            pstr = "h:" + prep.hex().upper()
+        print("T<", pstr)
+        tu.write(prep)
+        if fprep:
+            tu.flush()
+    while True:
+        line = tu.readline()
+        if not line:
+            break
+        try:
+            dl = line.decode('ascii').rstrip()
+            print("T>", dl)
+            if not token or (dl.startswith(token)):
+                larr.append(dl)
+                if maxl > 0:
+                    lc += 1
+                    if lc >= maxl:
+                        break
+        except Exception as e:
+            continue
+    tu.close()
+    if only_ll:
+        return larr[-1] if larr else None
+    return larr
 
-def send_rpc_cmd(id, argv, max_wait=MAX_WAIT_RPC):
+def send_rpc_cmd(id, argv, max_wait=MAX_WAIT_RPC, uart_port=DEFAULT_PORT, uart_baud=DEFAULT_BAUD, uart_timeout=RPC_TIMEOOUT, bin_body=False):
+    jtout = uart_timeout
     data = bytearray()
     for arg in argv:
         data.extend(struct.pack('<I', arg))
     headr = bytearray([int.from_bytes(RPC_MAGIC, "little"), RPC_COMMANDS[id][0], len(data), (RPC_COMMANDS[id][0] + len(data))])
-    #print(headr.hex().upper())
-    #print(data.hex().upper())
-    uart.reset_output_buffer()
-    uart.reset_input_buffer()
-    uart.write(headr)
-    cont = uart.readline()
-    loopc = 0
-    while (not RPC_WATERMARK in cont) and (max_wait == 0 or loopc < max_wait):
-        cont = uart.readline()
-        loopc += 1
-    if not RPC_WATERMARK in cont:
+    if not bin_body:
+        headr = headr.hex().upper().encode('ascii')
+    if data is not None and len(data) > 0:
+        if not bin_body:
+            data = data.hex().upper().encode('ascii')
+    else:
+        jtout *= max_wait
+    cont = teensy_join(uart_port=uart_port, uart_baud=uart_baud, uart_timeout=jtout, prep=headr, fprep=True, only_ll=True, maxl=1, token=RPC_WATERMARK.decode('ascii'))
+    if cont is None or not cont.startswith(RPC_WATERMARK.decode('ascii')):
         print("E: timeout1")
         return -1
-    if cont == RPC_WATERMARK + RPC_SENDMORE:
-        uart.write(data)
-        cont = uart.readline()
-        loopc = 0
-        while (not RPC_WATERMARK in cont) and (max_wait == 0 or loopc < max_wait):
-            cont = uart.readline()
-            loopc += 1
-        if not RPC_WATERMARK in cont:
+    if len(data) > 0 and (cont.startswith(RPC_SENDMORE.decode('ascii'))):
+        jtout *= max_wait
+        cont = teensy_join(uart_port=uart_port, uart_baud=uart_baud, uart_timeout=jtout, prep=data, fprep=True, only_ll=True, maxl=1, token=RPC_WATERMARK.decode('ascii'))
+        if cont is None or not cont.startswith(RPC_WATERMARK.decode('ascii')):
             print("E: timeout2")
             return -2
-    rdy = cont
-    loopc = 0
-    while (not rdy == RPC_WATERMARK + RPC_READYNEXT) and (max_wait == 0 or loopc < max_wait):
-        rdy = uart.readline()
-        loopc += 1
-    if not rdy == RPC_WATERMARK + RPC_READYNEXT:
-        print("W: did not get a rdy reply from teensy, might hang")
-    cont = cont.decode('utf-8').strip("!PC_")
-    print(cont.strip() + " <done")
+    cont = cont.strip("!PC_")
+    print(cont + " <done")
     try:
-        return int(cont[2:], 16)
+        ret = int(cont[2:], 16)
     except:
-        return 0xDEFA
+        ret = 0xDEFA
+    return ret
 
-def glitch_add_dfl(argd, max_wait=MAX_WAIT_RPC):
+def glitch_add_dfl(argd, max_wait=MAX_WAIT_RPC, uport=DEFAULT_PORT, bin_body=False):
     #print(argd)
     cmd = "glitch_prep_ll"
     if argd["uart_mode"] == 1:
         cmd = "glitch_prep_uart"
     flags = argd["queue"] | (argd["no_driver"] << CFG_GLITCH_DFL.NODRIVER.value) | (argd["no_trigger"] << CFG_GLITCH_DFL.NOTRIGGER.value)
-    argv = [argd["offset"], argd["offset_mult"], argd["width"], flags, argd["trigger"], argd["trigger_state"], argd["driver"]]
+    combos = (argd["trigger_combo"] << 1) | (argd["driver_combo"] << 17)
+    argv = [argd["offset"], argd["offset_mult"], argd["width"], flags, argd["trigger"], argd["trigger_state"], argd["driver"], combos]
     #print(argv)
-    return send_rpc_cmd(cmd, argv, max_wait)
+    return send_rpc_cmd(cmd, argv, max_wait, uart_port=uport, bin_body=bin_body)
 
-def glitch_add_custom(argd, max_wait=MAX_WAIT_RPC):
+def glitch_add_custom(argd, max_wait=MAX_WAIT_RPC, uport=DEFAULT_PORT, bin_body=False):
     #print(argd)
     cmd = "glitch_prep_custom"
     if argd["queue"] == 1:
@@ -188,10 +218,11 @@ def glitch_add_custom(argd, max_wait=MAX_WAIT_RPC):
         trigger_ctl = trigger_ctl | (1 << CFG_XPAD_CTL.RECONFIGURE.value) | (argd["trigger_pke"] << CFG_IPAD_CTL.PKE.value) | (argd["trigger_pue"] << CFG_IPAD_CTL.PUE.value) | (argd["trigger_pus"] << CFG_IPAD_CTL.PUS.value) | (argd["trigger_hys"] << CFG_IPAD_CTL.HYS.value)
     driver_ctl = argd["driver"] | (argd["no_driver"] << CFG_XPAD_CTL.IGNORE.value)
     if argd["driver_reconfigure"] == 1:
-        driver_ctl = driver_ctl | (1 << CFG_XPAD_CTL.RECONFIGURE.value) | (argd["driver_ode"] << CFG_OPAD_CTL.ODE) | (argd["driver_dse"] << CFG_OPAD_CTL.DSE)
-    argv = [argd["width"], argd["offset"], argd["offset_mult"], trigger_ctl, driver_ctl, argd["clockspeed"], argd["driver_mask"], argd["driver_set_drive"], argd["driver_set_stop"], argd["trigger_mask"], argd["trigger_exp"], argd["trigger_get"]]
+        driver_ctl = driver_ctl | (1 << CFG_XPAD_CTL.RECONFIGURE.value) | (argd["driver_ode"] << CFG_OPAD_CTL.ODE.value) | (argd["driver_dse"] << CFG_OPAD_CTL.DSE.value)
+    combos = (argd["trigger_combo"] << 1) | (argd["driver_combo"] << 17)
+    argv = [argd["width"], argd["offset"], argd["offset_mult"], trigger_ctl, driver_ctl, argd["clockspeed"], argd["driver_mask"], argd["driver_set_drive"], argd["driver_set_stop"], argd["trigger_mask"], argd["trigger_exp"], argd["trigger_get"], combos]
     #print(argv)
-    return send_rpc_cmd(cmd, argv, max_wait)
+    return send_rpc_cmd(cmd, argv, max_wait, uart_port=uport, bin_body=bin_body)
 
 # "ui design is my passion" xD
 def helper(focus):
@@ -213,6 +244,11 @@ def helper(focus):
             print(f"{'-----':>20}" + " : " + f"{'-------':^7}" + " : " + "-----------")
             for arg in DEFAULT_ARG_DICT:
                 print(f"{arg:>20}" + " : " + f"{str(DEFAULT_ARG_DICT[arg][0]):^7}" + " : " + DEFAULT_ARG_DICT[arg][1])
+            print("\nNote: trigger/driver _combo pads must be under the same bus as the primary pad:")
+            print(" - B1: <0;1>,<14;27>, Teensy 4.1: <38;40>")
+            print(" - B2: <6;13>,32, Teensy 4.1: <34;37>")
+            print(" - B3: 28,<30;31>, Teensy 4.0: <34;39>, Teensy 4.1: <42;47>")
+            print(" - B4: <2;5>,29,33, Teensy 4.1: <48;54>")
         case "logic":
             print("\nUsage: " + focus + " [SUBCMD] [ARG] [PAD] <pad2> ...")
             print("Descr: " + "control pad logic state" + "\n")
@@ -229,9 +265,10 @@ def helper(focus):
     return ""
 
 
-def handle_cmd(cmd, argv):
+def handle_cmd(cmd, argv, uport=DEFAULT_PORT, max_wait=MAX_WAIT_RPC, bin_body=False):
     match cmd:
         case "manual":
+            uart = serial.Serial(uport, baudrate=DEFAULT_BAUD, timeout=max_wait)
             return uart.write(DEFAULT_UART_TRIGGER_EXP_BYTE)
         case "glitch_add":
             arg_dict = {param: value[0] for param, value in DEFAULT_ARG_DICT.copy().items()}
@@ -239,12 +276,14 @@ def handle_cmd(cmd, argv):
                 key, val = arg.split('=')
                 if val.startswith('0x'):
                     arg_dict[key] = int(val, 16)
+                elif val.startswith('0b'):
+                    arg_dict[key] = int(val, 2)
                 else:
                     arg_dict[key] = int(val)
             if arg_dict["override"] == 1:
-                return glitch_add_custom(arg_dict)
+                return glitch_add_custom(arg_dict, max_wait=max_wait, uport=uport, bin_body=bin_body)
             else:
-                return glitch_add_dfl(arg_dict)
+                return glitch_add_dfl(arg_dict, max_wait=max_wait, uport=uport, bin_body=bin_body)
         case "logic":
             if not argv[0] in LOGIC_COMMANDS or len(argv) < 2:
                 return helper("logic")
@@ -259,7 +298,8 @@ def handle_cmd(cmd, argv):
             op_ret = 0xFFFFDEFA
             for pad in argv[pads_start:]:
                 op_argv[1] = int(pad)
-                op_ret = send_rpc_cmd("pad_ctrl_logic", op_argv)
+                # print(f"Executing pad_ctrl_logic with args: {op_argv}")
+                op_ret = send_rpc_cmd("pad_ctrl_logic", op_argv, uart_port=uport, max_wait=max_wait, bin_body=bin_body)
             return op_ret
         case "help":
             if len(argv) > 0:
@@ -273,14 +313,25 @@ def handle_cmd(cmd, argv):
                         rargv.append(int(arg, 16))
                     else:
                         rargv.append(int(arg))
-                return send_rpc_cmd(cmd, rargv)
+                return send_rpc_cmd(cmd, rargv, uart_port=uport, max_wait=max_wait, bin_body=bin_body)
             else:
                 print("command not found and/or malformed input")
     return ""
 
 if __name__ == "__main__":
+    uport = DEFAULT_PORT
+    max_wait = MAX_WAIT_RPC
+    bin_body = False
     if len(sys.argv) > 1:
-        handle_cmd(sys.argv[1], sys.argv[2:])
+        if sys.argv[1] == "-p" and len(sys.argv) > 2:
+            uport = sys.argv[2]
+            sys.argv = sys.argv[:1] + sys.argv[3:]
+        if sys.argv[1] == "-t" and len(sys.argv) > 2:
+            max_wait = int(sys.argv[2])
+            sys.argv = sys.argv[:1] + sys.argv[3:]
+        if sys.argv[1] == "--bin-body":
+            bin_body = True
+            sys.argv = sys.argv[:1] + sys.argv[2:]
+        handle_cmd(sys.argv[1], sys.argv[2:], uport=uport, max_wait=max_wait, bin_body=bin_body)
     else:
         helper("none")
-    uart.close()

@@ -89,7 +89,7 @@ void uart_printn(int bus, char* str, int n) {
 // TODO: uart_scan with IDLE-based break?
 
 // setting [timeout] to 0 will make it wait indefinitely
-int uart_scann(int bus, uint8_t* out, int outsize, unsigned int timeout) {
+int uart_scan(int bus, uint8_t* out, int outsize, unsigned int timeout, bool str) {
     uart_regs[bus]->stat = uart_regs[bus]->stat; // ack current status
     unsigned int data;
     for (int i = 0; i < outsize; i++) {
@@ -97,23 +97,34 @@ int uart_scann(int bus, uint8_t* out, int outsize, unsigned int timeout) {
         if (data & BITN(UART_DATA_BITS_RXEMPT))
             return -1;
         out[i] = (char)data;
-    }
-    return 0;
-}
-
-// setting [timeout] to 0 will make it wait indefinitely
-int uart_scanns(int bus, char* out, int outsize, unsigned int timeout) {
-    uart_regs[bus]->stat = uart_regs[bus]->stat; // ack current status
-    unsigned int data;
-    for (int i = 0; i < outsize; i++) {
-        data = uart_read(bus, timeout, !timeout);
-        if (data & BITN(UART_DATA_BITS_RXEMPT))
-            return -1;
-        out[i] = (char)data;
-        if ((char)data == '\n') {
+        if (str && (char)data == '\n') {
             if (i && out[i - 1] == '\r')
                 return 0;
         }
     }
-    return -1;
+    return str ? -2 : 0;
+}
+
+// setting [timeout] to 0 will make it wait indefinitely
+int uart_a2h(int bus, uint8_t* out, int outsize, unsigned int timeout, bool ends) {
+    uart_regs[bus]->stat = uart_regs[bus]->stat; // ack current status
+    unsigned int data[2];
+    for (int i = 0; i < outsize; i++) {
+        for (int j = 0; j < 2; j++) {
+            data[j] = uart_read(bus, timeout, !timeout);
+            if (data[j] & BITN(UART_DATA_BITS_RXEMPT))
+                return -1;
+            if ((char)data[j] < '0' || (char)data[j] > '9') {
+                if ((char)data[j] < 'A' || (char)data[j] > 'F') {
+                    if (ends && (((char)data[j] == '\r') || (char)data[j] == '\n'))
+                        return i;
+                    return -3;
+                } else
+                    data[j] = data[j] - 'A' + 10;
+            } else
+                data[j] = data[j] - '0';
+        }
+        out[i] = (data[0] << 4) | data[1];
+    }
+    return ends ? -2 : outsize;
 }

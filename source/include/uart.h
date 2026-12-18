@@ -155,8 +155,11 @@ void uart_write(int bus, unsigned int data);
 void uart_print(int bus, char* str);
 void uart_printn(int bus, char* str, int n);
 unsigned int uart_read(int bus, unsigned int timeout, bool wait);
-int uart_scann(int bus, uint8_t* out, int outsize, unsigned int timeout);
-int uart_scanns(int bus, char* out, int outsize, unsigned int timeout);
+int uart_scan(int bus, uint8_t* out, int outsize, unsigned int timeout, bool str);
+int uart_a2h(int bus, uint8_t* out, int outsize, unsigned int timeout, bool ends);
+#define uart_scann(bus, out, outsize, timeout) uart_scan(bus, out, outsize, timeout, false)
+#define uart_scanns(bus, out, outsize, timeout) uart_scan(bus, out, outsize, timeout, true)
+#define uart_scannh(bus, out, outsize, timeout, terminated) uart_a2h(bus, out, outsize, timeout, terminated)
 #define uart_rxfifo_flush(bus) (uart_regs[bus]->fifo |= BITN(UART_FIFO_BITS_RXFLUSH))
 #define uart_txfifo_flush(bus) (uart_regs[bus]->fifo |= BITN(UART_FIFO_BITS_TXFLUSH))
 #define uart_wait_tc(bus) while(!(uart_regs[bus]->stat & BITN(UART_STAT_BITS_TC))){};

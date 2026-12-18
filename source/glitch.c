@@ -73,9 +73,15 @@ int glitch_configure(glitch_config_s* config, bool add_to_chain) {
             false,                                                                                                  // n/a
             false                                                                                                   // n/a
         );
-        teensy_set_pad_ctl(driver_pad, driver_pad_ctl, TEENSY_PAD_MODE_GPIO, true);                                 // pad config
-        teensy_pad_logic_ctrl_tightness(driver_pad, true, true);                                                    // change to tight-coupled gpio ctl
-        teensy_pad_logic_mode(driver_pad, true, true);                                                              // set as output
+        config->combo14 |= (1 << GLITCH_COMBO14_OUTPUT_OFF);
+        for (int i = 0; i < 14; i++) {
+            if (!(config->combo14 & (1 << (i + GLITCH_COMBO14_OUTPUT_OFF))))
+                continue;
+            printf("g_c: pad %d added as driver\n", driver_pad + i);
+            teensy_set_pad_ctl((driver_pad + i), driver_pad_ctl, TEENSY_PAD_MODE_GPIO, true);                       // pad config
+            teensy_pad_logic_ctrl_tightness((driver_pad + i), true, true);                                          // change to tight-coupled gpio ctl
+            teensy_pad_logic_mode((driver_pad + i), true, true);                                                    // set as output
+        }
     }
 
     
@@ -91,10 +97,16 @@ int glitch_configure(glitch_config_s* config, bool add_to_chain) {
             ((config->trigger_ctl >> GLITCH_INPUT_PAD_CTL_BITS_PUS) & IOMUXC_PORT_CTL_BITMASK_PUS),                 // pull strength/type
             !!(config->trigger_ctl & BITN(GLITCH_INPUT_PAD_CTL_BITS_HYS))                                           // enable hysteresis
         );
+        config->combo14 |= 1;
         if (!uart_mode) {
-            teensy_set_pad_ctl(trigger_pad, trigger_pad_ctl, TEENSY_PAD_MODE_GPIO, true);                           // pad cfg
-            teensy_pad_logic_ctrl_tightness(trigger_pad, true, true);                                               // change to tight-coupled gpio ctl
-            teensy_pad_logic_mode(trigger_pad, false, true);                                                        // set as input
+            for (int i = 0; i < 14; i++) {
+                if (!(config->combo14 & (1 << i)))
+                    continue;
+                printf("g_c: pad %d added as trigger\n", trigger_pad + i);
+                teensy_set_pad_ctl((trigger_pad + i), trigger_pad_ctl, TEENSY_PAD_MODE_GPIO, true);                 // pad cfg
+                teensy_pad_logic_ctrl_tightness((trigger_pad + i), true, true);                                     // change to tight-coupled gpio ctl
+                teensy_pad_logic_mode((trigger_pad + i), false, true);                                              // set as input
+            }
         } else
             teensy_set_pad_ctl(trigger_pad, trigger_pad_ctl, -1, true);
     }
@@ -107,8 +119,16 @@ int glitch_configure(glitch_config_s* config, bool add_to_chain) {
 
     if (config->overrides.driver.mask)                                                                              // bitfield written to driver_set_reg and driver_clr_reg
         varray->driver_ports = config->overrides.driver.mask;
-    else if (use_driver)
-        varray->driver_ports = BITN(teensy_get_pad_port(driver_pad));
+    else if (use_driver) {
+        for (int i = 0; i < 14; i++) {
+            if (!(config->combo14 & (1 << (i + GLITCH_COMBO14_OUTPUT_OFF))))
+                continue;
+            if (teensy_get_pad_gpio_bus(driver_pad) == teensy_get_pad_gpio_bus((driver_pad + i)))
+                varray->driver_ports |= BITN(teensy_get_pad_port((driver_pad + i)));
+            else
+                printf("g_c: driver pad %d is on a different bus than %d! skipping\n", driver_pad + i, driver_pad);
+        }
+    }
     
     if (config->overrides.driver.set_to_drive)                                                                      // write a bitfield preset here to open the mosfet gate
         varray->driver_set_reg = config->overrides.driver.set_to_drive;
@@ -132,8 +152,16 @@ int glitch_configure(glitch_config_s* config, bool add_to_chain) {
             varray->trigger_ports = GLITCH_INPUT_PAD_CTL_BITMASK_TEENSY_UART_WATERMARK | BITN(UART_DATA_BITS_RXEMPT);
             varray->trigger_exp_state = ((config->trigger_ctl >> GLITCH_INPUT_PAD_CTL_BITS_TRIGGER_UART_WATERMARK) & GLITCH_INPUT_PAD_CTL_BITMASK_TEENSY_UART_WATERMARK);
         } else if (use_trigger) {
-            varray->trigger_ports = BITN(teensy_get_pad_port(trigger_pad));
-            varray->trigger_exp_state = BITNVALM(teensy_get_pad_port(trigger_pad), !!(config->trigger_ctl & BITN(GLITCH_INPUT_PAD_CTL_BITS_TRIGGER_STATE)), 1);
+            for (int i = 0; i < 14; i++) {
+                if (!(config->combo14 & (1 << i)))
+                    continue;
+                if (teensy_get_pad_gpio_bus(trigger_pad) != teensy_get_pad_gpio_bus((trigger_pad + i))) {
+                    printf("g_c: trigger pad %d is on a different bus than %d! skipping\n", trigger_pad + i, trigger_pad);
+                    continue;
+                }
+                varray->trigger_ports |= BITN(teensy_get_pad_port((trigger_pad + i)));
+                varray->trigger_exp_state |= BITNVALM(teensy_get_pad_port((trigger_pad + i)), !!(config->trigger_ctl & BITN(GLITCH_INPUT_PAD_CTL_BITS_TRIGGER_STATE)), 1);
+            }
         }
     }
 
@@ -148,33 +176,42 @@ int glitch_configure(glitch_config_s* config, bool add_to_chain) {
             varray->trigger_data_reg = &varray->trigger_ports;
     }
 
-    if (config->overrides.clockspeed)                                                                               // teensy core clock freq
+    if (config->overrides.clockspeed) {       
+        printf("g_c: gfreq %dHz\n", config->overrides.clockspeed);                                        // teensy core clock freq
         g_glitch_clkf = ccm_calculate_core_clkf(config->overrides.clockspeed);
-    else
+    } else {
+        printf("g_c: gfreq %dHz\n", GLITCH_DEFAULT_CLKSPEED);
         g_glitch_clkf = ccm_calculate_core_clkf(GLITCH_DEFAULT_CLKSPEED);
-
+    }
     
     // set the main glitch func
     glitch_arm = s_glitch;                                                                                          // s_glitch (logic level trigger,waitloop)
-
     
     // add various glitch func wrappers (chain them, we got plenty of stack to spare)
     if (g_glitch_clkf != ccm_get_core_clkf()) {                                                                     // requested special core clocks for glitching
+        printf("g_c: func wrapper applied: clock\n", glitch_w_freq_cg);
         glitch_w_freq_cg_arm = glitch_arm;
         glitch_arm = glitch_w_freq_cg;
     }
 
+    printf("Glitch[%d] configured:\n", add_to_chain);
+    printf(" WAIT(%p&0x%08X == 0x%08X)\n", varray->trigger_data_reg, varray->trigger_ports, varray->trigger_exp_state);
+    printf("  SLEEP(%d * %d)\n", varray->offset, varray->offset_mult);
+    printf("   SET(%p, 0x%08X)\n", varray->driver_set_reg, varray->driver_ports);
+    printf("    SLEEP(%d)\n", varray->width);
+    printf("     CLR(%p, 0x%08X)\n", varray->driver_clr_reg, varray->driver_ports);
+
     return 0;
 }
 
-int glitch_configure_default(int type, uint32_t offset, uint32_t offset_mult, uint32_t width, int trigger_pad, int trigger_state, int driver_pad) {
+int glitch_configure_default(int type, uint32_t offset, uint32_t offset_mult, uint32_t width, int trigger_pad, int trigger_state, int driver_pad, uint32_t combo14) {
     int ret = -1;
     glitch_config_s config;
     memset(&config, 0, sizeof(glitch_config_s));
     config.width = width;
     config.offset = offset;
     config.offset_mult = offset_mult;
-    
+    config.combo14 = combo14;
     if (!driver_pad)
         driver_pad = GLITCH_DEFAULT_DRIVER_PAD;
     if (type & BITN(GLITCH_CONFIG_DEFAULT_TYPE_BITS_FLAG_NODRIVER))

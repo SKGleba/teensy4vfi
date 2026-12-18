@@ -88,6 +88,7 @@
 #define teensy_uart_read(uartn, timeout, wait) uart_read(teensy_uart_get_imx_bus(uartn), timeout, wait)
 #define teensy_uart_scann(uartn, out, out_size, timeout) uart_scann(teensy_uart_get_imx_bus(uartn), out, out_size, timeout)
 #define teensy_uart_scanns(uartn, out, out_size, timeout) uart_scanns(teensy_uart_get_imx_bus(uartn), out, out_size, timeout)
+#define teensy_uart_scannh(uartn, out, out_size, timeout, terminated) uart_scannh(teensy_uart_get_imx_bus(uartn), out, out_size, timeout, terminated)
 #define teensy_uart_rxfifo_flush(uartn) uart_rxfifo_flush(teensy_uart_get_imx_bus(uartn))
 #define teensy_uart_txfifo_flush(uartn) uart_txfifo_flush(teensy_uart_get_imx_bus(uartn))
 #define teensy_uart_wait_tc(uartn) uart_wait_tc(teensy_uart_get_imx_bus(uartn))

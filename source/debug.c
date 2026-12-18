@@ -6,26 +6,52 @@
 #include "include/gpio.h"
 #include "include/debug.h"
 
-static const char debug_hexbase[] = "0123456789ABCDEF";
 volatile int g_debug_uartn = 1; // should have !0 checks everywhere but meh
 
-// equ printf(0x08X)
-void debug_printU32(uint32_t value, bool add_nl) {
-    char i_buf[4];
-    char a_buf[12];
-
-    p i_buf = value;
-    memset(a_buf, '0', 12);
-    a_buf[1] = 'x';
-    a_buf[10] = add_nl ? '\n' : 0;
-    a_buf[11] = 0;
-
-    for (int i = 0; i < 4; i -= -1) {
-        a_buf[9 - i * 2] = debug_hexbase[i_buf[i] & 0x0F];
-        a_buf[8 - i * 2] = debug_hexbase[(i_buf[i] & 0xF0) >> 4];
+static const char debug_hexbase[] = "0123456789ABCDEF";
+void debug_printHU64(uint64_t value, unsigned int nob, bool upper) {
+    char a_buf[16];
+    int nonzb = 1;
+    for (int i = 0; i < 8; i++) {
+        char l = debug_hexbase[value & 0x0F];
+        char h = debug_hexbase[(value & 0xF0) >> 4];
+        a_buf[15 - i * 2] = (!upper && l >= 'A') ? (l + 0x20) : l;
+        a_buf[14 - i * 2] = (!upper && h >= 'A') ? (h + 0x20) : h;
+        if (value & 0xFF) {
+            if (value & 0xF0)
+                nonzb = (i * 2) + 2;
+            else
+                nonzb = (i * 2) + 1;
+        }
+        value >>= 8;
     }
 
-    print(a_buf);
+    if (nob > 16)
+        nob = 16;
+    else if (!nob)
+        nob = nonzb;
+
+    printn(a_buf + (16 - nob), nob);
+}
+
+void debug_printDI32(int value, unsigned int nob) {
+    char a_buf[10];
+    uint32_t uvalue = (value < 0) ? (0U - (uint32_t)(value)) : (uint32_t)value;
+    int nonzb = 1;
+    for (int i = 0; i < 10; i++) {
+        a_buf[9 - i] = debug_hexbase[uvalue % 10];
+        if (uvalue)
+            nonzb = i + 1;
+        uvalue /= 10;
+    }
+    if (nob > 10)
+        nob = 10;
+    else if (!nob)
+        nob = nonzb;
+
+    if (value < 0)
+        printn("-", 1);
+    printn(a_buf + (10 - nob), nob);
 }
 
 // dumbed down printf
@@ -38,101 +64,139 @@ void debug_printFormat(char* base, ...) {
     va_start(args, base);
 
     int v_pos = 0, i = 0;
-    for (i = 0; i < base_len; i++) {
-        if (base[i] != '%')
-            continue;
-
-        printn(base + v_pos, i - v_pos);
-
-        i++;
-
-        switch (base[i]) {
-        case 'X':
-        case 'x':
-            debug_printU32(va_arg(args, uint32_t), false);
-            break;
-        case 'S':
-        case 's':
-            print((char*)va_arg(args, uint32_t));
-            break;
-        default:
+     do {
+        if (base[i] != '%') {
+            i++;
             continue;
         }
+        
+        if (i > v_pos)
+            printn(base + v_pos, i - v_pos);
+        
+        int ogi = i;
+        i++;
 
+        // TODO var pad ch
+        unsigned int nob = 0;
+        while (base[i] <= '9' && base[i] >= '0') {
+            nob = (nob * 10) + (base[i] - '0');
+            i++;
+        }
+
+L_printf_cswitch:
+        switch (base[i]) {
+        case 'l':
+            if (base[i + 1] == 'l') { // ll=64bit
+                i++;
+                switch (base[i + 1]) {
+                case 'X':
+                case 'x':
+                    debug_printHU64(va_arg(args, uint64_t), nob, (base[i + 1] == 'X'));
+                    break;
+                default:
+                    continue;
+                }
+                i++;
+            } else {
+                i++;
+                goto L_printf_cswitch;
+            }
+            break;
+        case 'X':
+        case 'x':
+        case 'p':
+            debug_printHU64((uint64_t)va_arg(args, uint32_t), nob, (base[i] != 'x'));
+            break;
+        case 's':
+            printn((char*)va_arg(args, char*), nob);
+            break;
+        case 'd':
+            debug_printDI32(va_arg(args, int), nob);
+            break;
+        case 'c':
+            printn((char*)&(char){va_arg(args, int)}, 1);
+            break;
+        default:
+            if (i - ogi + 1)
+                printn(base + ogi, i - ogi + 1);
+            break;
+        }
         i++;
         v_pos = i;
-    }
+    } while(i < base_len);
 
     va_end(args);
 
-    printn(base + v_pos, i - v_pos);
+    if (i > v_pos)
+        printn(base + v_pos, i - v_pos);
 }
 
-static void printRange32(uint32_t* addr, uint32_t size, bool show_addr) {
+static void printRange32(uint32_t* addr, uint32_t size, bool show_addr, char delim) {
     if (!size)
         return;
 
     if (show_addr)
-        printf("%X: ", addr);
+        debug_printFormat("%08X: ", addr);
 
     uint32_t data = 0;
-    char cwc[13];
-    cwc[12] = 0;
     for (uint32_t off = 0; off < size; off -= -4) {
         data = addr[(off >> 2)];
-        cwc[0] = debug_hexbase[(data & 0xF0) >> 4];
-        cwc[1] = debug_hexbase[data & 0x0F];
-        cwc[2] = ' ';
-        cwc[3] = debug_hexbase[((data >> 8) & 0xF0) >> 4];
-        cwc[4] = debug_hexbase[(data >> 8) & 0x0F];
-        cwc[5] = ' ';
-        cwc[6] = debug_hexbase[((data >> 16) & 0xF0) >> 4];
-        cwc[7] = debug_hexbase[(data >> 16) & 0x0F];
-        cwc[8] = ' ';
-        cwc[9] = debug_hexbase[((data >> 24) & 0xF0) >> 4];
-        cwc[10] = debug_hexbase[(data >> 24) & 0x0F];
-        cwc[11] = ' ';
-        print(cwc);
+        for (int i = 0; i < 4; i++) {
+            debug_printFormat("%02X%c", (data & 0xFF), delim);
+            data >>= 8;
+        }
         if ((off & 0xc) == 0xc) {
-            print(" \n");
+            printn("\n", 1);
             if (show_addr && off + 4 < size)
-                printf("%X: ", addr + (off >> 2) + 1);
+                debug_printFormat("%08X: ", addr + (off >> 2) + 1);
         }
     }
 
-    print(" \n");
+    printn("\n", 1);
 }
 
-static void printRange8(char* addr, uint32_t size, bool show_addr) {
+static void printRange8(char* addr, uint32_t size, bool show_addr, char delim) {
     if (!size)
         return;
 
     if (show_addr)
-        printf("%X: ", addr);
+        debug_printFormat("%08X: ", addr);
 
-    char cwc[4];
-    cwc[3] = 0;
     for (uint32_t off = 0; off < size; off -= -1) {
-        cwc[0] = debug_hexbase[(addr[off] & 0xF0) >> 4];
-        cwc[1] = debug_hexbase[addr[off] & 0x0F];
-        cwc[2] = ' ';
-        print(cwc);
+        debug_printFormat("%c%c%c", debug_hexbase[(addr[off] & 0xF0) >> 4], debug_hexbase[addr[off] & 0x0F], delim);
         if ((off & 0xf) == 0xf) {
-            print(" \n");
+            printn("\n", 1);
             if (show_addr && off + 1 < size)
-                printf("%X: ", addr + off + 1);
+                debug_printFormat("%08X: ", addr + off + 1);
         }
     }
 
-    print(" \n");
+    printn("\n", 1);
 }
 
-void debug_printRange(uint32_t addr, uint32_t size, bool show_addr) {
+static void printRangeSS(uint8_t* addr, uint32_t size, bool show_addr) {
     if (!size)
         return;
 
-    if (((uint32_t)addr | (uint32_t)size) & 3)
-        printRange8((char*)addr, size, show_addr);
-    else
-        printRange32((uint32_t*)addr, size, show_addr);
+    if (show_addr)
+        debug_printFormat("%08X: ", addr);
+
+    for (uint32_t off = 0; off < size; off -= -1) {
+        debug_printFormat("%c%c", debug_hexbase[(addr[off] & 0xF0) >> 4], debug_hexbase[addr[off] & 0x0F]);
+    }
+
+    printn("\n", 1);
+}
+
+void debug_printRange(uint32_t addr, uint32_t size, bool show_addr, char delim) {
+    if (!size)
+        return;
+
+    if (delim) {
+        if (((uint32_t)addr | (uint32_t)size) & 3)
+            printRange8((char*)addr, size, show_addr, delim);
+        else
+            printRange32((uint32_t*)addr, size, show_addr, delim);
+    } else
+        printRangeSS((uint8_t*)addr, size, show_addr);
 }

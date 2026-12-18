@@ -75,13 +75,15 @@ enum GLITCH_OUTPUT_PAD_CTL_BITS {
     GLITCH_OUTPUT_PAD_CTL_BITS_DSE // drive strength
 };
 
+#define GLITCH_COMBO14_OUTPUT_OFF 16
+
 struct _glitch_config_s {
     uint32_t width;
     uint32_t offset;
     uint32_t offset_mult;
     uint32_t trigger_ctl;
     uint32_t driver_ctl;
-    struct { // custom overrides, enables stuff like multi-pad trigger
+    struct { // custom overrides for granular control
         uint32_t clockspeed;
         struct { // driver aka transistor gate ctl
             uint32_t mask; // mask, by default 1<<driver_port
@@ -94,8 +96,10 @@ struct _glitch_config_s {
             uint32_t* get_to_drive;
         } trigger;
     } overrides;
+    uint32_t combo14; // 14 teensy pads to use(&1) as trigger/driver(<<16) starting at primary
 } __attribute__((packed));
 typedef struct _glitch_config_s glitch_config_s;
+_Static_assert(sizeof(glitch_config_s) <= (0x10 * sizeof(uint32_t)), "glitch_config_s size mismatch");
 
 struct _glitch_varray_s {
     uint32_t offset;
@@ -119,7 +123,7 @@ extern int g_glitch_clkf;
 extern void (*glitch_arm)(glitch_varray_s *varray);
 void s_glitch(glitch_varray_s* varray);
 int glitch_configure(glitch_config_s* config, bool add_to_chain);
-int glitch_configure_default(int type, uint32_t offset, uint32_t offset_mult, uint32_t width, int trigger_pad, int trigger_state, int driver_pad);
+int glitch_configure_default(int type, uint32_t offset, uint32_t offset_mult, uint32_t width, int trigger_pad, int trigger_state, int driver_pad, uint32_t combo14);
 void glitch_w_freq_cg(glitch_varray_s* varray);
 int glitch_loop_chain(glitch_varray_s* varray);
 

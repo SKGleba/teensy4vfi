@@ -14,19 +14,19 @@ void rpc_loop(void) {
     uint32_t data[0x10];
     uint32_t reply_delay = RPC_WRITE_DELAY;
     printf("entering RPC mode\n");
+    rxflush();
+    print(RPC_WATERMARK "G0\n");
     while (true) {
         memset(&cmd, 0, sizeof(rpc_cmd_s));
         memset(data, 0, sizeof(data));
-        rxflush();
-        print(RPC_WATERMARK "G0\n");
-        scanb(&cmd, sizeof(rpc_cmd_s));
+        scanh(&cmd, sizeof(rpc_cmd_s), false);
         if (cmd.magic != RPC_MAGIC || cmd.hash != (cmd.id + cmd.data_size)) {
             print(RPC_WATERMARK "E1\n");
             continue;
         }
         if (cmd.data_size) {
             print(RPC_WATERMARK "G1\n");
-            scanb(data, cmd.data_size);
+            scanh(data, cmd.data_size, false);
         }
 
         cret = -1;
@@ -35,10 +35,10 @@ void rpc_loop(void) {
             cret = get_build_timestamp();
             break;
         case RPC_CMD_READ32:
-            cret = vp data[0];
+            cret = v32p data[0];
             break;
         case RPC_CMD_WRITE32:
-            vp(data[0]) = data[1];
+            v32p(data[0]) = data[1];
             cret = 0;
             break;
         case RPC_CMD_MEMSET:
@@ -62,19 +62,21 @@ void rpc_loop(void) {
             cret = (uint32_t)memset32((void*)data[0], data[1], data[2]);
             break;
         case RPC_CMD_GLITCH_PREP_LL:
-            cret = glitch_configure_default(BITN(GLITCH_CONFIG_DEFAULT_TYPE_BITS_LOGIC_LEVEL) | (data[3] << GLITCH_CONFIG_DEFAULT_TYPE_BITS_FLAG_CHAIN), data[0], data[1], data[2], data[4], data[5], data[6]);
+            cret = glitch_configure_default(BITN(GLITCH_CONFIG_DEFAULT_TYPE_BITS_LOGIC_LEVEL) | (data[3] << GLITCH_CONFIG_DEFAULT_TYPE_BITS_FLAG_CHAIN), data[0], data[1], data[2], data[4], data[5], data[6], data[7]);
             break;
         case RPC_CMD_GLITCH_ARM:
             if (data[0])
                 printf(RPC_WATERMARK "ARMED!\n", cret);
+            teensy_pad_logic_set(TEENSY_PAD_ORANGE_LED, true);
             glitch_arm(g_glitch_varray);
+            teensy_pad_logic_clear(TEENSY_PAD_ORANGE_LED, true);
             cret = 0;
             break;
         case RPC_CMD_GLITCH_PREP_CUSTOM:
             cret = glitch_configure((glitch_config_s*)data, false);
             break;
         case RPC_CMD_GLITCH_PREP_UART:
-            cret = glitch_configure_default(BITN(GLITCH_CONFIG_DEFAULT_TYPE_BITS_UART) | (data[3] << GLITCH_CONFIG_DEFAULT_TYPE_BITS_FLAG_CHAIN), data[0], data[1], data[2], data[4], data[5], data[6]);
+            cret = glitch_configure_default(BITN(GLITCH_CONFIG_DEFAULT_TYPE_BITS_UART) | (data[3] << GLITCH_CONFIG_DEFAULT_TYPE_BITS_FLAG_CHAIN), data[0], data[1], data[2], data[4], data[5], data[6], data[7]);
             break;
         case RPC_CMD_SET_CLK:
             if (data[2])
@@ -86,7 +88,7 @@ void rpc_loop(void) {
             cret = glitch_configure((glitch_config_s*)data, true);
             break;
         case RPC_CMD_GLITCH_PREP_NONE:
-            cret = glitch_configure_default(BITN(GLITCH_CONFIG_DEFAULT_TYPE_BITS_FLAG_NOTRIGGER) | (data[3] << GLITCH_CONFIG_DEFAULT_TYPE_BITS_FLAG_CHAIN), data[0], data[1], data[2], 0, 0, data[4]);
+            cret = glitch_configure_default(BITN(GLITCH_CONFIG_DEFAULT_TYPE_BITS_FLAG_NOTRIGGER) | (data[3] << GLITCH_CONFIG_DEFAULT_TYPE_BITS_FLAG_CHAIN), data[0], data[1], data[2], 0, 0, data[4], data[5]);
             break;
         case RPC_CMD_CUSTOM:
             cret = (uint32_t)custom_main(data[0], data[1], data[2], data);
@@ -118,6 +120,13 @@ void rpc_loop(void) {
             case RPC_CMD_PAD_CTRL_LOGIC_TIGHTNESS: // arg3: tight?
                 teensy_pad_logic_ctrl_tightness(data[1], data[3], data[2]);
                 break;
+            case RPC_CMD_PAD_CTRL_LOGIC_INFO:
+                cret = teensy_get_pad_port(data[1]); // 0-0x1F
+                cret |= (!(teensy_get_pad_gpio_bus(data[1]) < 5) << 5); // tight?
+                cret |= (!!(gpio_regs[teensy_get_pad_gpio_bus(data[1])]->gdir & BITN(teensy_get_pad_port(data[1]))) << 6); // direction?
+                cret |= (!!(gpio_regs[teensy_get_pad_gpio_bus(data[1])]->dr & BITN(teensy_get_pad_port(data[1]))) << 7); // state
+                cret |= (uint32_t)gpio_get_bus_paddr(teensy_get_pad_gpio_bus(data[1])); // ctrl mmio (&0x4000)
+                break;
             default:
                 break;
             }
@@ -148,7 +157,8 @@ void rpc_loop(void) {
         }
 
         delay(reply_delay);
-        printf(RPC_WATERMARK "%X\n", cret);
+        rxflush();
+        printf(RPC_WATERMARK "0x%08X\n", cret);
 
         if (cmd.id == RPC_CMD_STOP_RPC)
             break;

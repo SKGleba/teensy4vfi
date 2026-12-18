@@ -6,12 +6,14 @@
 #include "include/rpc.h"
 
 int main() {
+    // for glitch status
+    teensy_set_pad_ctl(TEENSY_PAD_ORANGE_LED, -1, TEENSY_PAD_MODE_GPIO, true);
+    teensy_pad_logic_mode(TEENSY_PAD_ORANGE_LED, true, true);
+
     // default
     rpc_loop();
 
     // infiniblink
-    teensy_set_pad_ctl(TEENSY_PAD_ORANGE_LED, -1, TEENSY_PAD_MODE_GPIO, true);
-    teensy_pad_logic_mode(TEENSY_PAD_ORANGE_LED, true, true);
     while (true) {
         teensy_pad_logic_set(TEENSY_PAD_ORANGE_LED, true);
         delay(0x10000);
@@ -30,7 +32,7 @@ void init() {
         true
     ) >= 0) { // init default debug uart
         g_debug_uartn = DEBUG_UARTN; // print to default debug uart
-        printf("\ninit teensy4vfi [%X], me @ %X\n", get_build_timestamp(), init);
+        printf("\ninit teensy4vfi [0x%08X], me @ 0x%08X\n", get_build_timestamp(), init);
     }
 #endif
 
