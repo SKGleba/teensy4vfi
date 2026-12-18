@@ -137,9 +137,9 @@ def teensy_join(uart_port=DEFAULT_PORT, uart_baud=DEFAULT_BAUD, uart_timeout=RPC
         tu.reset_input_buffer()
         tu.reset_output_buffer()
     if prep is not None:
-        try:
+        if all(32 <= b <= 126 for b in prep):
             pstr = prep.decode('ascii')
-        except:
+        else:
             pstr = "h:" + prep.hex().upper()
         print("T<", pstr)
         tu.write(prep)
@@ -188,7 +188,7 @@ def send_rpc_cmd(id, argv, max_wait=MAX_WAIT_RPC, uart_port=DEFAULT_PORT, uart_b
         if cont is None or not cont.startswith(RPC_WATERMARK.decode('ascii')):
             print("E: timeout2")
             return -2
-    cont = cont.strip("!PC_")
+    cont = cont.removeprefix(RPC_WATERMARK.decode('ascii'))
     print(cont + " <done")
     try:
         ret = int(cont[2:], 16)

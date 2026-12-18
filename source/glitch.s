@@ -31,7 +31,7 @@
 .global s_glitch
 .thumb_func
 s_glitch:
-    push.w {r1-r12, lr}
+    push.w {r4-r12, lr}
     # preload vars & args
 1:
     ldmia.w r0!, {r3-r12}
@@ -68,4 +68,4 @@ s_glitch:
     bne.w 1b
 
     # bye
-    pop.w {r1-r12, pc}
+    pop.w {r4-r12, pc}

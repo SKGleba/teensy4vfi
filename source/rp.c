@@ -25,6 +25,10 @@ void rpc_loop(void) {
             continue;
         }
         if (cmd.data_size) {
+            if (cmd.data_size > sizeof(data)) {
+                print(RPC_WATERMARK "E2\n");
+                continue;
+            }
             print(RPC_WATERMARK "G1\n");
             scanh(data, cmd.data_size, false);
         }
@@ -66,7 +70,7 @@ void rpc_loop(void) {
             break;
         case RPC_CMD_GLITCH_ARM:
             if (data[0])
-                printf(RPC_WATERMARK "ARMED!\n", cret);
+                printf(RPC_WATERMARK "ARMED!\n");
             teensy_pad_logic_set(TEENSY_PAD_ORANGE_LED, true);
             glitch_arm(g_glitch_varray);
             teensy_pad_logic_clear(TEENSY_PAD_ORANGE_LED, true);

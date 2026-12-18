@@ -62,53 +62,57 @@ int glitch_configure(glitch_config_s* config, bool add_to_chain) {
 
     
     // configure mosfet driver
-    if (use_driver && (config->driver_ctl & BITN(GLITCH_PAD_CTL_BITS_RECONFIGURE))) {
-        int driver_pad_ctl = IOMUXC_PORT_CTL_FIELD(
-            true,                                                                                                   // fast slew rate
-            IOMUXC_PORT_CTL_DSE_R0(((config->driver_ctl >> GLITCH_OUTPUT_PAD_CTL_BITS_DSE) & IOMUXC_PORT_CTL_BITMASK_DSE)),// drive strength
-            IOMUXC_PORT_CTL_SPEED(4),                                                                               // 200Mhz
-            ode_mode,                                                                                               // open drain mode
-            false,                                                                                                  // n/a
-            false,                                                                                                  // n/a
-            false,                                                                                                  // n/a
-            false                                                                                                   // n/a
-        );
+    if (use_driver) {
         config->combo14 |= (1 << GLITCH_COMBO14_OUTPUT_OFF);
-        for (int i = 0; i < 14; i++) {
-            if (!(config->combo14 & (1 << (i + GLITCH_COMBO14_OUTPUT_OFF))))
-                continue;
-            printf("g_c: pad %d added as driver\n", driver_pad + i);
-            teensy_set_pad_ctl((driver_pad + i), driver_pad_ctl, TEENSY_PAD_MODE_GPIO, true);                       // pad config
-            teensy_pad_logic_ctrl_tightness((driver_pad + i), true, true);                                          // change to tight-coupled gpio ctl
-            teensy_pad_logic_mode((driver_pad + i), true, true);                                                    // set as output
+        if (config->driver_ctl & BITN(GLITCH_PAD_CTL_BITS_RECONFIGURE)) {
+            int driver_pad_ctl = IOMUXC_PORT_CTL_FIELD(
+                true,                                                                                                   // fast slew rate
+                IOMUXC_PORT_CTL_DSE_R0(((config->driver_ctl >> GLITCH_OUTPUT_PAD_CTL_BITS_DSE) & IOMUXC_PORT_CTL_BITMASK_DSE)),// drive strength
+                IOMUXC_PORT_CTL_SPEED(4),                                                                               // 200Mhz
+                ode_mode,                                                                                               // open drain mode
+                false,                                                                                                  // n/a
+                false,                                                                                                  // n/a
+                false,                                                                                                  // n/a
+                false                                                                                                   // n/a
+            );
+            for (int i = 0; i < 14; i++) {
+                if (!(config->combo14 & (1 << (i + GLITCH_COMBO14_OUTPUT_OFF))))
+                    continue;
+                printf("g_c: pad %d added as driver\n", driver_pad + i);
+                teensy_set_pad_ctl((driver_pad + i), driver_pad_ctl, TEENSY_PAD_MODE_GPIO, true);                       // pad config
+                teensy_pad_logic_ctrl_tightness((driver_pad + i), true, true);                                          // change to tight-coupled gpio ctl
+                teensy_pad_logic_mode((driver_pad + i), true, true);                                                    // set as output
+            }
         }
     }
 
     
     // configure glitch trigger
-    if (use_trigger && (config->trigger_ctl & BITN(GLITCH_PAD_CTL_BITS_RECONFIGURE))) {
-        int trigger_pad_ctl = IOMUXC_PORT_CTL_FIELD(
-            true,                                                                                                   // fast slew rate
-            false,                                                                                                  // n/a
-            IOMUXC_PORT_CTL_SPEED(4),                                                                               // 200Mhz, shouldnt matter anyways
-            false,                                                                                                  // n/a
-            !!(config->trigger_ctl & BITN(GLITCH_INPUT_PAD_CTL_BITS_PKE)),                                          // enable pull/keep
-            !!(config->trigger_ctl & BITN(GLITCH_INPUT_PAD_CTL_BITS_PUE)),                                          // pull?
-            ((config->trigger_ctl >> GLITCH_INPUT_PAD_CTL_BITS_PUS) & IOMUXC_PORT_CTL_BITMASK_PUS),                 // pull strength/type
-            !!(config->trigger_ctl & BITN(GLITCH_INPUT_PAD_CTL_BITS_HYS))                                           // enable hysteresis
-        );
+    if (use_trigger) {
         config->combo14 |= 1;
-        if (!uart_mode) {
-            for (int i = 0; i < 14; i++) {
-                if (!(config->combo14 & (1 << i)))
-                    continue;
-                printf("g_c: pad %d added as trigger\n", trigger_pad + i);
-                teensy_set_pad_ctl((trigger_pad + i), trigger_pad_ctl, TEENSY_PAD_MODE_GPIO, true);                 // pad cfg
-                teensy_pad_logic_ctrl_tightness((trigger_pad + i), true, true);                                     // change to tight-coupled gpio ctl
-                teensy_pad_logic_mode((trigger_pad + i), false, true);                                              // set as input
-            }
-        } else
-            teensy_set_pad_ctl(trigger_pad, trigger_pad_ctl, -1, true);
+        if (config->trigger_ctl & BITN(GLITCH_PAD_CTL_BITS_RECONFIGURE)) {
+            int trigger_pad_ctl = IOMUXC_PORT_CTL_FIELD(
+                true,                                                                                                   // fast slew rate
+                false,                                                                                                  // n/a
+                IOMUXC_PORT_CTL_SPEED(4),                                                                               // 200Mhz, shouldnt matter anyways
+                false,                                                                                                  // n/a
+                !!(config->trigger_ctl & BITN(GLITCH_INPUT_PAD_CTL_BITS_PKE)),                                          // enable pull/keep
+                !!(config->trigger_ctl & BITN(GLITCH_INPUT_PAD_CTL_BITS_PUE)),                                          // pull?
+                ((config->trigger_ctl >> GLITCH_INPUT_PAD_CTL_BITS_PUS) & IOMUXC_PORT_CTL_BITMASK_PUS),                 // pull strength/type
+                !!(config->trigger_ctl & BITN(GLITCH_INPUT_PAD_CTL_BITS_HYS))                                           // enable hysteresis
+            );
+            if (!uart_mode) {
+                for (int i = 0; i < 14; i++) {
+                    if (!(config->combo14 & (1 << i)))
+                        continue;
+                    printf("g_c: pad %d added as trigger\n", trigger_pad + i);
+                    teensy_set_pad_ctl((trigger_pad + i), trigger_pad_ctl, TEENSY_PAD_MODE_GPIO, true);                 // pad cfg
+                    teensy_pad_logic_ctrl_tightness((trigger_pad + i), true, true);                                     // change to tight-coupled gpio ctl
+                    teensy_pad_logic_mode((trigger_pad + i), false, true);                                              // set as input
+                }
+            } else
+                teensy_set_pad_ctl(trigger_pad, trigger_pad_ctl, -1, true);
+        }
     }
 
     
@@ -189,7 +193,7 @@ int glitch_configure(glitch_config_s* config, bool add_to_chain) {
     
     // add various glitch func wrappers (chain them, we got plenty of stack to spare)
     if (g_glitch_clkf != ccm_get_core_clkf()) {                                                                     // requested special core clocks for glitching
-        printf("g_c: func wrapper applied: clock\n", glitch_w_freq_cg);
+        printf("g_c: func wrapper applied: clock\n");
         glitch_w_freq_cg_arm = glitch_arm;
         glitch_arm = glitch_w_freq_cg;
     }
